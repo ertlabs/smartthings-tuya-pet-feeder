@@ -180,6 +180,22 @@ Each request opens a TCP connection to port 6668, sends one frame, reads the
 answer and closes. The device drops idle connections anyway, so holding one
 open buys nothing.
 
+### The `gwId` field in control packets
+
+Tuya 3.3 control and query packets carry device-identity fields. The query
+has always sent `gwId`, `devId` and `uid`; the control (write) packet used to
+send only `devId` and `uid`. The `cwwsq` feeder this driver was written on
+writes fine either way, so this went unnoticed.
+
+It is not universal. On the `ygwsq` fish/turtle feeders, the control packet is
+**ignored unless `gwId` is present** — the device acknowledges the frame but
+does not turn the auger. The driver now sends `gwId` on writes too, matching
+the query, so the same code works on both families with no downside to
+`cwwsq`.
+
+Thanks to **Wajo357** on the SmartThings Community, who traced this on a
+`ygwsq` feeder and reported it.
+
 ## Licence
 
 The driver code here is mine to license; see `LICENSE`.
