@@ -130,6 +130,36 @@ local function poll(device)
     emit_from_dps(device, dps)
 end
 
+--- After a feed, the device turns the auger for a few seconds. Rather than
+--- read once on a fixed timer, poll in a short burst and stop the moment the
+--- device reports it has finished, so the "feeding" label clears close to when
+--- the food actually stops. A single late read makes a finished feed look
+--- stuck; clearing early would be worse, so the first check waits for the
+--- auger to start, then the rest follow quickly.
+local FEED_FOLLOW_FIRST = 3   -- let the auger start before the first check
+local FEED_FOLLOW_STEP = 2    -- seconds between the checks after that
+local FEED_FOLLOW_MAX = 7     -- ~3s + 6*2s covers even the largest portion
+
+local function feed_follow_up(device, attempt)
+    if not configured(device) then return end
+    local ip, id, key = settings(device)
+    local dps, err = tuya.query(ip, id, key)
+    if not dps then
+        log.warn("could not read the feeder after feeding: " .. tostring(err))
+        device:offline()
+        return
+    end
+    device:online()
+    emit_from_dps(device, dps)
+    -- Still turning the auger: check again shortly. Once it is no longer
+    -- feeding, emit_from_dps has already set idle and the regular poll resumes.
+    if dps[tostring(DP_FEED_STATE)] == "feeding" and attempt < FEED_FOLLOW_MAX then
+        device.thread:call_with_delay(FEED_FOLLOW_STEP, function()
+            feed_follow_up(device, attempt + 1)
+        end, "feed follow-up")
+    end
+end
+
 local function stop_polling(device)
     local timer = device:get_field("poll_timer")
     if timer then
@@ -203,8 +233,11 @@ local function start_feeding_handler(driver, device)
         return
     end
     device:emit_event(capabilities.feederOperatingState.feederOperatingState("feeding"))
-    -- The device needs a moment to turn the auger before the report is real.
-    device.thread:call_with_delay(6, function() poll(device) end, "feed follow-up")
+    -- Follow the dispense with a short burst of reads that stops as soon as the
+    -- device reports done, so the label clears when the food does.
+    device.thread:call_with_delay(FEED_FOLLOW_FIRST, function()
+        feed_follow_up(device, 1)
+    end, "feed follow-up")
 end
 
 --- Set how much the next feed dispenses. The device takes the amount with

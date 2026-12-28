@@ -211,17 +211,40 @@ local function request(ip, key, command, payload_table, sequence)
         return nil, "could not send: " .. tostring(serr)
     end
 
-    local chunks = {}
-    while true do
-        local chunk, rerr, partial = sock:receive(1024)
-        local piece = chunk or partial
-        if piece and #piece > 0 then chunks[#chunks + 1] = piece end
-        if chunk then break end
-        if rerr ~= "timeout" or not piece or #piece == 0 then break end
+    -- Read exactly one frame: the 16-byte header, then the body length the
+    -- header declares. receive(n) returns as soon as n bytes have arrived, so
+    -- this never blocks on a fixed 1024-byte request until the socket times
+    -- out. The old loop did, which made every write wait the full 8s timeout
+    -- twice (~16s) even though the device had already acknowledged it, and the
+    -- late "feeding" event looked like a stuck or laggy feed in the app.
+    local function recv_exact(n)
+        local parts, got = {}, 0
+        while got < n do
+            local chunk, rerr, partial = sock:receive(n - got)
+            local piece = chunk or partial
+            if piece and #piece > 0 then
+                parts[#parts + 1] = piece
+                got = got + #piece
+            end
+            if not chunk then
+                if rerr ~= "timeout" then break end          -- closed or error
+                if not piece or #piece == 0 then break end   -- timed out, no progress
+            end
+        end
+        return table.concat(parts)
+    end
+
+    local header = recv_exact(16)
+    local data = header
+    if #header == 16 then
+        -- The length field is the last four bytes of the header.
+        local length = read_uint32_be(header, 13)
+        if length and length > 0 and length <= 20000 then
+            data = header .. recv_exact(length)
+        end
     end
     sock:close()
 
-    local data = table.concat(chunks)
     if #data == 0 then
         return nil, "no answer from " .. ip
     end
